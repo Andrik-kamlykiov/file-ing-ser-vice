@@ -1,3 +1,6 @@
+#ifndef WAVERR_BUSY
+#define WAVERR_BUSY (WAVERR_BASE + 6)
+#endif
 #include <windows.h>
 #include <mmsystem.h>
 #include <cmath>
