@@ -1,0 +1,25 @@
+name: Build Desktop FX
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile with MinGW g++
+        shell: pwsh
+        run: |
+          g++ -O2 -std=c++17 -static -mwindows main.cpp -lgdi32 -luser32 -lwinmm -o desktop_fx.exe
+
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop_fx
+          path: desktop_fx.exe
