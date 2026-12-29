@@ -2,9 +2,11 @@
 #include <mmsystem.h>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
+#include <algorithm>
 
-#pragma comment(lib, "winmm.lib")   // self-contained link for MSVC
+#pragma comment(lib, "winmm.lib")
 
 struct MAGCOLOREFFECT { float transform[5][5]; };
 
@@ -69,7 +71,7 @@ static MAGCOLOREFFECT InvertMatrix(MAGCOLOREFFECT fx) {
     return fx;
 }
 
-/* ---- bytebeats ---- */
+/* ---- bytebeats (all div/mod-by-zero safe) ---- */
 static uint8_t BB_A(uint32_t t) {
     return (uint8_t)(t ^ smod(5u, t >> 8) ^ (54u & (t >> 3)) ^ (t * (t >> 10)));
 }
@@ -88,8 +90,10 @@ static uint8_t BB_C(uint32_t t) {
         ^ (t * 4u) ^ 2u
     );
 }
+/* BB_D: branch selector changed from (t>>14)&3 to (t>>11)&3 so that all
+   four branches actually play inside one 1.28 s phase. */
 static uint8_t BB_D(uint32_t t) {
-    uint32_t s = (t >> 14) & 3u;
+    uint32_t s = (t >> 11) & 3u;
     if (s == 0) {
         return (uint8_t)(t ^ sdiv(t, (t >> 8) ^ (12u | ((t >> 12) & 3u))));
     } else if (s == 1) {
@@ -132,7 +136,6 @@ static uint8_t EvalBytebeatForPhase(uint32_t t, int phase) {
 int main() {
     HMODULE hMag = LoadLibraryA("Magnification.dll");
     if (!hMag) return 1;
-
     auto MagInit     = (pMagInitialize)GetProcAddress(hMag, "MagInitialize");
     auto MagUninit   = (pMagUninitialize)GetProcAddress(hMag, "MagUninitialize");
     auto MagSetColor = (pMagSetFullscreenColorEffect)GetProcAddress(hMag, "MagSetFullscreenColorEffect");
@@ -147,11 +150,15 @@ int main() {
     const int totalSamples    = (sampleRate * totalMs) / 1000;   // 122880
     const int samplesPerPhase = totalSamples / numPhases;        // 10240
 
+    /* Fill audio buffer.
+       FIX: each phase gets its own local time `pt = t - phase*samplesPerPhase`
+       so every bytebeat starts at t=0 and BB_D's four branches all fire. */
     std::vector<uint8_t> audioBuf(totalSamples);
     for (int t = 0; t < totalSamples; ++t) {
         int phase = t / samplesPerPhase;
         if (phase >= numPhases) phase = numPhases - 1;
-        audioBuf[t] = EvalBytebeatForPhase((uint32_t)t, phase);
+        uint32_t pt = (uint32_t)(t - phase * samplesPerPhase);
+        audioBuf[t] = EvalBytebeatForPhase(pt, phase);
     }
 
     WAVEFORMATEX wfx = {};
@@ -162,13 +169,39 @@ int main() {
     wfx.nBlockAlign     = 1;
     wfx.nAvgBytesPerSec = sampleRate;
 
+    /* FIX: chunked submission.
+       A single 15 s buffer is silently truncated by some drivers after ~1 s,
+       which is why only BB_A (phase 0) was ever audible.  Submit in 1 s
+       chunks, retry on WAVERR_BUSY. */
+    const int chunkSize = sampleRate;                                 // 1 s
+    const int numChunks = (totalSamples + chunkSize - 1) / chunkSize;
+    std::vector<WAVEHDR> hdrs(numChunks);
+
     HWAVEOUT hWaveOut = nullptr;
-    WAVEHDR  waveHdr  = {};
-    if (waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
-        waveHdr.lpData         = reinterpret_cast<LPSTR>(audioBuf.data());
-        waveHdr.dwBufferLength = (DWORD)audioBuf.size();
-        waveOutPrepareHeader(hWaveOut, &waveHdr, sizeof(WAVEHDR));
-        waveOutWrite(hWaveOut, &waveHdr, sizeof(WAVEHDR));
+    MMRESULT wr = waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL);
+    if (wr != MMSYSERR_NOERROR) {
+        fprintf(stderr, "waveOutOpen failed: %u (no audio, visuals only)\n", wr);
+    } else {
+        for (int c = 0; c < numChunks; ++c) {
+            int off = c * chunkSize;
+            int len = (off + chunkSize <= totalSamples)
+                        ? chunkSize
+                        : (totalSamples - off);
+            ZeroMemory(&hdrs[c], sizeof(WAVEHDR));
+            hdrs[c].lpData         = (LPSTR)(audioBuf.data() + off);
+            hdrs[c].dwBufferLength = (DWORD)len;
+            waveOutPrepareHeader(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
+
+            MMRESULT w = waveOutWrite(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
+            int tries = 0;
+            while (w == WAVERR_BUSY && tries++ < 50) {
+                Sleep(20);
+                w = waveOutWrite(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
+            }
+            if (w != MMSYSERR_NOERROR) {
+                fprintf(stderr, "chunk %d waveOutWrite failed: %u\n", c, w);
+            }
+        }
     }
 
     HDC hdc = GetDC(NULL);
@@ -249,7 +282,7 @@ int main() {
                 }
                 break; }
 
-            case 9: { // SPIN (PlgBlt rotation around screen center)
+            case 9: { // SPIN
                 BitBlt(memDC, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
                 float th = i * 0.15f;
                 float cosT = cosf(th), sinT = sinf(th);
@@ -328,7 +361,9 @@ int main() {
 
     if (hWaveOut) {
         waveOutReset(hWaveOut);
-        waveOutUnprepareHeader(hWaveOut, &waveHdr, sizeof(WAVEHDR));
+        for (int c = 0; c < numChunks; ++c) {
+            waveOutUnprepareHeader(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
+        }
         waveOutClose(hWaveOut);
     }
 
