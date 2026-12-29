@@ -176,35 +176,16 @@ int main() {
        A single 15 s buffer is silently truncated by some drivers after ~1 s,
        which is why only BB_A (phase 0) was ever audible.  Submit in 1 s
        chunks, retry on WAVERR_BUSY. */
-    const int chunkSize = sampleRate;                                 // 1 s
-    const int numChunks = (totalSamples + chunkSize - 1) / chunkSize;
-    std::vector<WAVEHDR> hdrs(numChunks);
-
+    /* ---- audio setup: one WAVEHDR per phase, submitted on demand ----
+       (patched by patch.py) */
     HWAVEOUT hWaveOut = nullptr;
+    std::vector<WAVEHDR> hdrs(numPhases);
+
     MMRESULT wr = waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL);
     if (wr != MMSYSERR_NOERROR) {
-        fprintf(stderr, "waveOutOpen failed: %u (no audio, visuals only)\n", wr);
-    } else {
-        for (int c = 0; c < numChunks; ++c) {
-            int off = c * chunkSize;
-            int len = (off + chunkSize <= totalSamples)
-                        ? chunkSize
-                        : (totalSamples - off);
-            ZeroMemory(&hdrs[c], sizeof(WAVEHDR));
-            hdrs[c].lpData         = (LPSTR)(audioBuf.data() + off);
-            hdrs[c].dwBufferLength = (DWORD)len;
-            waveOutPrepareHeader(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
-
-            MMRESULT w = waveOutWrite(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
-            int tries = 0;
-            while (w == WAVERR_BUSY && tries++ < 50) {
-                Sleep(20);
-                w = waveOutWrite(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
-            }
-            if (w != MMSYSERR_NOERROR) {
-                fprintf(stderr, "chunk %d waveOutWrite failed: %u\n", c, w);
-            }
-        }
+        fprintf(stderr, "waveOutOpen failed: %u (running visuals silently)
+", wr);
+        hWaveOut = nullptr;
     }
 
     HDC hdc = GetDC(NULL);
@@ -215,8 +196,27 @@ int main() {
     HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
     HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
 
+    int lastSubmittedPhase = -1;
+
     for (int i = 0; i < totalFrames; ++i) {
         int phase = i / framesPerPhase;
+
+        /* submit this phase's audio chunk once, at the exact moment
+           the phase begins — one buffer in flight, no queue overflow */
+        if (hWaveOut && phase != lastSubmittedPhase) {
+            lastSubmittedPhase = phase;
+            WAVEHDR* h = &hdrs[phase];
+            ZeroMemory(h, sizeof(WAVEHDR));
+            h->lpData         = (LPSTR)(audioBuf.data() + phase * samplesPerPhase);
+            h->dwBufferLength = (DWORD)samplesPerPhase;
+            waveOutPrepareHeader(hWaveOut, h, sizeof(WAVEHDR));
+            MMRESULT w = waveOutWrite(hWaveOut, h, sizeof(WAVEHDR));
+            if (w != MMSYSERR_NOERROR) {
+                fprintf(stderr, "phase %d waveOutWrite failed: %u
+", phase, w);
+            }
+        }
+
         MAGCOLOREFFECT fx = {};
 
         switch (phase) {
@@ -364,12 +364,12 @@ int main() {
 
     if (hWaveOut) {
         waveOutReset(hWaveOut);
-        for (int c = 0; c < numChunks; ++c) {
-            waveOutUnprepareHeader(hWaveOut, &hdrs[c], sizeof(WAVEHDR));
+        for (int p = 0; p < numPhases; ++p) {
+            if (hdrs[p].lpData != nullptr)
+                waveOutUnprepareHeader(hWaveOut, &hdrs[p], sizeof(WAVEHDR));
         }
         waveOutClose(hWaveOut);
     }
-
     SelectObject(memDC, oldBmp);
     DeleteObject(memBmp);
     DeleteDC(memDC);
