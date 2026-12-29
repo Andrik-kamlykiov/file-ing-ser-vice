@@ -196,27 +196,12 @@ int main() {
     HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
     HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
 
-    int lastSubmittedPhase = -1;
-
     LARGE_INTEGER freq, start;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
 
     for (int i = 0; i < totalFrames; ++i) {
         int phase = i / framesPerPhase;
-
-        /* submit this phase's audio chunk once, at the exact moment
-           the phase begins — one buffer in flight, no queue overflow */
-        if (hWaveOut && phase != lastSubmittedPhase) {
-            lastSubmittedPhase = phase;
-            WAVEHDR* h = &hdrs[phase];
-            ZeroMemory(h, sizeof(WAVEHDR));
-            h->lpData         = (LPSTR)(audioBuf.data() + phase * samplesPerPhase);
-            h->dwBufferLength = (DWORD)samplesPerPhase;
-            waveOutPrepareHeader(hWaveOut, h, sizeof(WAVEHDR));
-            MMRESULT w = waveOutWrite(hWaveOut, h, sizeof(WAVEHDR));
-            (void)w;
-        }
 
         MAGCOLOREFFECT fx = {};
 
