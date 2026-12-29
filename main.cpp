@@ -194,6 +194,10 @@ int main() {
 
     int lastSubmittedPhase = -1;
 
+    LARGE_INTEGER freq, start;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+
     for (int i = 0; i < totalFrames; ++i) {
         int phase = i / framesPerPhase;
 
@@ -351,16 +355,29 @@ int main() {
             SelectObject(hdc, oldBrush);
             DeleteObject(brush);
         }
-
-        Sleep(msPerFrame);
+        {   /* drift-corrected real-time pacing */
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            double elapsedMs = (double)(now.QuadPart - start.QuadPart)
+                             * 1000.0 / (double)freq.QuadPart;
+            double targetMs  = (double)(i + 1) * msPerFrame;
+            int    sleepMs   = (int)(targetMs - elapsedMs);
+            if (sleepMs > 0) Sleep(sleepMs);
+        }
     }
 
     if (hWaveOut) {
-        waveOutReset(hWaveOut);
-        for (int p = 0; p < numPhases; ++p) {
+        DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 3000) {
+            bool allDone = true;
+            for (int p = 0; p < numPhases; ++p)
+                if (hdrs[p].dwFlags & WHDR_INQUEUE) { allDone = false; break; }
+            if (allDone) break;
+            Sleep(50);
+        }
+        for (int p = 0; p < numPhases; ++p)
             if (hdrs[p].lpData != nullptr)
                 waveOutUnprepareHeader(hWaveOut, &hdrs[p], sizeof(WAVEHDR));
-        }
         waveOutClose(hWaveOut);
     }
     SelectObject(memDC, oldBmp);
@@ -373,4 +390,3 @@ int main() {
     InvalidateRect(NULL, NULL, TRUE);
     return 0;
 }
-
