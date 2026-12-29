@@ -176,14 +176,18 @@ int main() {
        A single 15 s buffer is silently truncated by some drivers after ~1 s,
        which is why only BB_A (phase 0) was ever audible.  Submit in 1 s
        chunks, retry on WAVERR_BUSY. */
-    /* ---- audio setup: one WAVEHDR per phase, submitted on demand ----
-       (patched by patch.py) */
+        /* ---- audio: single big buffer, one waveOutWrite (no queuing) ---- */
     HWAVEOUT hWaveOut = nullptr;
-    std::vector<WAVEHDR> hdrs(numPhases);
-
+    WAVEHDR  waveHdr  = {};
+    bool audioPlaying = false;
     MMRESULT wr = waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL);
-    if (wr != MMSYSERR_NOERROR) { hWaveOut = nullptr; }
-
+    if (wr == MMSYSERR_NOERROR) {
+        waveHdr.lpData         = (LPSTR)audioBuf.data();
+        waveHdr.dwBufferLength = (DWORD)audioBuf.size();
+        waveOutPrepareHeader(hWaveOut, &waveHdr, sizeof(WAVEHDR));
+        if (waveOutWrite(hWaveOut, &waveHdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR)
+            audioPlaying = true;
+    }
     HDC hdc = GetDC(NULL);
     int w = GetSystemMetrics(SM_CXSCREEN);
     int h = GetSystemMetrics(SM_CYSCREEN);
@@ -366,18 +370,13 @@ int main() {
         }
     }
 
-    if (hWaveOut) {
-        DWORD t0 = GetTickCount();
-        while (GetTickCount() - t0 < 3000) {
-            bool allDone = true;
-            for (int p = 0; p < numPhases; ++p)
-                if (hdrs[p].dwFlags & WHDR_INQUEUE) { allDone = false; break; }
-            if (allDone) break;
-            Sleep(50);
+        if (hWaveOut) {
+        if (audioPlaying) {
+            DWORD t0 = GetTickCount();
+            while (!(waveHdr.dwFlags & WHDR_DONE) && GetTickCount() - t0 < 20000)
+                Sleep(50);
         }
-        for (int p = 0; p < numPhases; ++p)
-            if (hdrs[p].lpData != nullptr)
-                waveOutUnprepareHeader(hWaveOut, &hdrs[p], sizeof(WAVEHDR));
+        waveOutUnprepareHeader(hWaveOut, &waveHdr, sizeof(WAVEHDR));
         waveOutClose(hWaveOut);
     }
     SelectObject(memDC, oldBmp);
