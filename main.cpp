@@ -182,11 +182,7 @@ int main() {
     std::vector<WAVEHDR> hdrs(numPhases);
 
     MMRESULT wr = waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL);
-    if (wr != MMSYSERR_NOERROR) {
-        fprintf(stderr, "waveOutOpen failed: %u (running visuals silently)
-", wr);
-        hWaveOut = nullptr;
-    }
+    if (wr != MMSYSERR_NOERROR) { hWaveOut = nullptr; }
 
     HDC hdc = GetDC(NULL);
     int w = GetSystemMetrics(SM_CXSCREEN);
@@ -211,10 +207,7 @@ int main() {
             h->dwBufferLength = (DWORD)samplesPerPhase;
             waveOutPrepareHeader(hWaveOut, h, sizeof(WAVEHDR));
             MMRESULT w = waveOutWrite(hWaveOut, h, sizeof(WAVEHDR));
-            if (w != MMSYSERR_NOERROR) {
-                fprintf(stderr, "phase %d waveOutWrite failed: %u
-", phase, w);
-            }
+            (void)w;
         }
 
         MAGCOLOREFFECT fx = {};
@@ -380,3 +373,4 @@ int main() {
     InvalidateRect(NULL, NULL, TRUE);
     return 0;
 }
+
