@@ -1,7 +1,9 @@
-name: Build Desktop FX
+name: Build bytebeat screensaver
 
 on:
   push:
+    branches: [ main, master ]
+  pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
@@ -10,16 +12,31 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Compile with MinGW g++
-        shell: pwsh
-        run: |
-          g++ -O2 -std=c++17 -static -mwindows main.cpp -lgdi32 -luser32 -lwinmm -o desktop_fx.exe
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-      - name: Upload executable artifact
+      - name: Compile single file
+        shell: cmd
+        run: |
+          cl /nologo /O2 /EHsc /std:c++17 /W3 /DNDEBUG ^
+             bytebeat_screensaver.cpp ^
+             /Fe:bytebeat_screensaver.exe ^
+             /link winmm.lib user32.lib gdi32.lib
+
+      - name: Verify exe was produced
+        shell: cmd
+        run: |
+          if not exist bytebeat_screensaver.exe exit /b 1
+          dir bytebeat_screensaver.exe
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop_fx
-          path: desktop_fx.exe
+          name: bytebeat_screensaver
+          path: bytebeat_screensaver.exe
+          if-no-files-found: error
